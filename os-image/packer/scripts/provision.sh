@@ -36,6 +36,17 @@ sudo install -m 0644 "${SRC}/10-nke-conntrack-timeouts.conf" /etc/sysctl.d/10-nk
 echo 'nf_conntrack' | sudo tee /etc/modules-load.d/nf_conntrack.conf >/dev/null
 sudo systemctl enable conntrack-tune.service
 
+# A node whose network is down when cloud-init reaches its datasource stage
+# lands on DataSourceNone and stays there (see
+# https://github.com/dsx-ai-factory/nvke/issues/609). The oneshot holds that
+# stage and probes the NoCloud seed for a bounded time before letting boot
+# continue, so a DPU/HBN wedge lasting minutes no longer costs the instance
+# its user-data. It writes no state and is enabled through cloud-init.target,
+# so a node with cloud-init disabled does not run it.
+sudo install -m 0755 "${SRC}/cloud-init-seed-wait.sh" /usr/lib/nvke/cloud-init-seed-wait.sh
+sudo install -m 0644 "${SRC}/nvke-cloud-init-seed-wait.service" /etc/systemd/system/nvke-cloud-init-seed-wait.service
+sudo systemctl enable nvke-cloud-init-seed-wait.service
+
 # Kata's erofs snapshotter: containerd converts image layers to erofs (with
 # dm-verity metadata) and hands them to the guest as block devices. Load both
 # modules at boot rather than relying on on-demand loading. 26.04 only,

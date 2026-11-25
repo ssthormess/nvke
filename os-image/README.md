@@ -592,6 +592,16 @@ write_files:
 `/etc/spire-agent/agent.conf`, and only then does `spire-agent` start.
 `nvke-agent` starts after the workload API socket exists.
 
+Nodes boot with `ds=nocloud-net;s=<url>` on the kernel command line. If that
+seed URL is unreachable when cloud-init reaches its datasource stage — a DPU
+or HBN wedge lasting minutes — `nvke-cloud-init-seed-wait.service` holds the
+stage and probes `<url>/meta-data` every 15 seconds for up to 15 minutes
+before letting boot continue. A healthy node pays one request. If the seed
+never answers, boot proceeds exactly as it would without the unit and the
+node lands on `DataSourceNone`. The unit writes no state and never runs
+`cloud-init clean`; see [SPEC.md](SPEC.md#cloud-init-seed-wait) and
+`journalctl -u nvke-cloud-init-seed-wait`.
+
 The site SPIRE server must also register a workload entry for root
 `nvke-agent` (unix attestor, uid 0) and an identity under an accepted caller
 path for whatever will dial the node (controller or `nvke-os-image-check`);

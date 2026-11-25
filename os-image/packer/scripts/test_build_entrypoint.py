@@ -233,6 +233,8 @@ class GuestUpdaterTest(unittest.TestCase):
                     "conntrack-tune.service",
                     "configure-conntrack.sh",
                     "10-nke-conntrack-timeouts.conf",
+                    "cloud-init-seed-wait.sh",
+                    "nvke-cloud-init-seed-wait.service",
                 ):
                     shutil.copy(PACKER_DIR.parent / "files" / name, files)
                 updater = repo / "agent/bin/linux_arm64/nvke-agent-updater"
@@ -280,7 +282,9 @@ class GuestUpdaterTest(unittest.TestCase):
                 # each must arrive byte-for-byte, with the mode it is installed with.
                 for name, mode in (("conntrack-tune.service", 0o644),
                                    ("configure-conntrack.sh", 0o755),
-                                   ("10-nke-conntrack-timeouts.conf", 0o644)):
+                                   ("10-nke-conntrack-timeouts.conf", 0o644),
+                                   ("cloud-init-seed-wait.sh", 0o755),
+                                   ("nvke-cloud-init-seed-wait.service", 0o644)):
                     staged = artifacts / name
                     self.assertTrue(staged.is_file(), name)
                     self.assertEqual(stat.S_IMODE(staged.stat().st_mode), mode, name)

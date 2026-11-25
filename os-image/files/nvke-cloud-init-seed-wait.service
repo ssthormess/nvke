@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[Unit]
+Description=Wait for the cloud-init NoCloud seed to answer before datasource discovery
+Documentation=https://github.com/dsx-ai-factory/nvke/blob/main/os-image/SPEC.md
+# cloud-init's network stage is what fetches the NoCloud seed. On Ubuntu it is
+# cloud-init-network.service (cloud-init 25.1 and later) or cloud-init.service
+# (older releases); only one exists, and ordering against the other name is
+# ignored. cloud-init-main.service is the single-process launcher those stages
+# talk to, not the datasource stage, so it is deliberately not listed.
+#
+# Not After=network-online.target: on Ubuntu cloud-init's network stage is
+# itself Before=network-online.target (cloud-init may bring networking up in
+# that stage), so ordering after it and before the stage is an ordering cycle.
+# network.target only says the network manager has started; the bounded probe
+# in the script is what actually waits for the seed to answer.
+DefaultDependencies=no
+Wants=network.target
+After=network.target
+Before=cloud-init.service cloud-init-network.service
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The script's own bound is 15 minutes and it always exits 0. The extra minute
+# and the ignored ExecStart failure are belt and braces: a seed that never
+# answers must not fail the boot or hold it past the bound.
+TimeoutStartSec=16min
+ExecStart=-/usr/lib/nvke/cloud-init-seed-wait.sh
+
+[Install]
+WantedBy=cloud-init.target

@@ -31,9 +31,54 @@ not the only allowed one.
 | Background apt | **Masked** — `apt-daily.timer`, `apt-daily-upgrade.timer`, their services and `unattended-upgrades.service`. Ubuntu runs them a few minutes after first boot; the package job restarts journald, networkd and udevd, and a `systemctl daemon-reload` from kubeadm's kubelet-start phase in that window fails, so the kubelet never starts and the node's init or join is lost. Nodes take updates through a new image, never in place. |
 | erofs and dm-verity | 26.04 only. `erofs-utils` is installed, `/etc/modules-load.d/nvke-kata.conf` loads the `erofs` and `dm-verity` modules at boot, and the ext4 root filesystem has the `verity` feature. Kata Containers' erofs snapshotter needs all three: containerd converts image layers to erofs with dm-verity metadata, needs `mkfs.erofs` 1.8.2 or later (24.04 ships 1.7), and refuses to load its CRI plugin unless fs-verity works on `/var/lib/containerd`. It also needs containerd 2.2 or later, so Kubernetes 1.35 or later from `nvke-kubeadm-distro`. |
 | Unit ordering | `nvke-spire-configure.service` before `spire-agent.service` before `nvke-agent.service`. `nvke-agent` waits for the workload API socket before exec. |
+| Cloud-init seed wait | `nvke-cloud-init-seed-wait.service` **enabled** (`WantedBy=cloud-init.target`), ordered before cloud-init's network stage (`cloud-init-network.service` on cloud-init 25.1 and later, `cloud-init.service` on older releases). At every boot `/usr/lib/nvke/cloud-init-seed-wait.sh` parses `s=` from the kernel command line and exits at once unless it is an `http(s)` NoCloud seed. For an http(s) seed it probes `<seed>/meta-data` every 15s for up to 15 minutes, then exits 0 whether or not the seed answered. It writes no state and never runs `cloud-init clean`. See [Cloud-init seed wait](#cloud-init-seed-wait). |
 | First-boot renderer | `/usr/lib/nvke/spire-configure.sh`, driven by `nvke-spire-configure.service`. Renders `/etc/spire-agent/agent.conf` from instance identity. Does nothing unless `/etc/nke/spire.env` exists. |
 | Plugin checksum | `/etc/spire-agent/spire-agent.env` holds `TPM_PLUGIN_CHECKSUM`, written by the .deb's postinst from the plugin it installed. `spire-agent.service` runs with `-expandEnv`, so an `agent.conf` that cloud-init wrote with the literal `${TPM_PLUGIN_CHECKSUM}` resolves against this image's own plugin. The two config paths are exclusive: a profile supplies `agent.conf` and no `/etc/nke/spire.env`, or it supplies `/etc/nke/spire.env` and the renderer writes `agent.conf`. |
 | Conntrack limits | `conntrack-tune.service` **enabled** (`WantedBy=sysinit.target`), ordered after `systemd-modules-load.service` and before `systemd-sysctl.service`. At every boot `/usr/lib/nvke/configure-conntrack.sh` writes `/run/sysctl.d/10-nke-conntrack.conf`, raising `net.netfilter.nf_conntrack_max` and `nf_conntrack_buckets` to `min(max(RAM_MiB × 64, 1024), 600000)` wherever that is above the kernel's value, and `systemd-sysctl` applies it. `/etc/sysctl.d/10-nke-conntrack-timeouts.conf` sets `nf_conntrack_tcp_timeout_time_wait` to 60s. `/etc/modules-load.d/nf_conntrack.conf` loads `nf_conntrack` at boot. See [Conntrack limits](#conntrack-limits). |
+
+### Cloud-init seed wait
+
+Nodes boot with `ds=nocloud-net;s=<seed-url>` on the kernel command line (the
+iPXE `cloud-init-ds` variable). If the network is down at that moment — a DPU
+or HBN wedge — cloud-init's network stage tries the seed once, gives up, and
+pins the instance to `DataSourceNone` for good: no user-data, no
+`capiPreKubeadmCommands`, no `nvke-agent`. Nothing later in boot re-attempts
+the fetch.
+
+`nvke-cloud-init-seed-wait.service` runs before that stage and:
+
+1. exits at once when the command line carries no `s=` seed, or the seed is
+   not an `http(s)` URL (`/cidata`, `file://` and friends are local and
+   either already worked or will never be reachable);
+2. otherwise probes `<seed>/meta-data` — the same object cloud-init fetches —
+   every 15 seconds for up to 15 minutes. A query or fragment in `s=` is
+   stripped before `/meta-data` is joined, since neither is part of the seed
+   prefix cloud-init uses;
+3. exits 0 on the first answer, and also when the bound expires, so a seed
+   that never answers leaves the node booting exactly as it would without the
+   unit and landing on `DataSourceNone`.
+
+A healthy node pays one HTTP request that cloud-init was about to make. The
+unit writes nothing, deletes nothing and keeps no state: there is no sentinel,
+no counter and no `cloud-init clean`, and nothing under `/var/lib/cloud` is
+touched. `ExecStart` is prefixed with `-` and the service has a 16-minute
+`TimeoutStartSec`, so even an unexpected script error cannot fail the boot.
+
+The ordering needs three details:
+
+- It is `Before=cloud-init-network.service` and `Before=cloud-init.service`,
+  the network stages of cloud-init 25.1+ and older releases. Only one name
+  exists per image; ordering against the other is ignored.
+- It is **not** `After=network-online.target`. On Ubuntu cloud-init's network
+  stage is itself `Before=network-online.target` (it may bring networking up
+  in that stage), so ordering after `network-online.target` and before the
+  stage is a systemd ordering cycle. The unit orders after `network.target`,
+  which only says the network manager started; the bounded probe is what waits
+  for the seed.
+- `cloud-init-main.service` is the single-process launcher the per-stage units
+  talk to, not the datasource stage, so it is not in the ordering. The unit is
+  enabled through `cloud-init.target`, so it does not run when cloud-init is
+  disabled.
 
 ### Conntrack limits
 
